@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import crypto from 'crypto';
 
 interface WikidataBinding {
   artwork: { value: string };
@@ -9,6 +10,32 @@ interface WikidataBinding {
   width?: { value: string };
   height?: { value: string };
   locationLabel?: { value: string };
+}
+
+/**
+ * Hilfsfunktion: Wandelt den 302-Redirect-Link von Wikidata in eine direkte 
+ * WebGL-kompatible Wikimedia CDN-URL um, komplett ohne Netzwerkanfragen.
+ */
+function getDirectWikimediaUrl(wikidataUrl: string): string {
+  if (!wikidataUrl) return "";
+
+  try {
+    const decodedUrl = decodeURIComponent(wikidataUrl);
+    // Dateinamen extrahieren und Leerzeichen durch Unterstriche ersetzen
+    const filename = decodedUrl.split('Special:FilePath/')[1].replace(/ /g, '_');
+    
+    // MD5-Hash des Dateinamens berechnen (Wikimedia-Standard)
+    const hash = crypto.createHash('md5').update(filename).digest('hex');
+    
+    // Ordnerstruktur aus dem Hash ableiten (z.B. a/ab)
+    const folder1 = hash.charAt(0);
+    const folder2 = hash.substring(0, 2);
+    
+    // Direkte, extrem schnelle CDN-URL für WebGL zurückgeben
+    return `https://upload.wikimedia.org/wikipedia/commons/${folder1}/${folder2}/${filename}`;
+  } catch (error) {
+    return wikidataUrl; // Fallback
+  }
 }
 
 export async function GET(request: Request) {
@@ -71,7 +98,6 @@ export async function GET(request: Request) {
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         'Accept': 'application/sparql-results+json',
-        // Deine Email ist jetzt sicher drin!
         'User-Agent': '3DAiArtGallerySchoolProject/1.0 (Contact: blackevorox@web.de) Next.js/14'
       },
       body: `query=${encodeURIComponent(sparqlQuery)}`
@@ -91,20 +117,12 @@ export async function GET(request: Request) {
 
     const bindings: WikidataBinding[] = data.results.bindings;
 
-    // --- FIX: Wir mappen alle 15 Bilder und lösen die Redirects auf ---
-    // WICHTIG: Die Konstante heißt jetzt allArtworks
+    // --- FIX: Wir mappen alle 15 Bilder und lösen die Redirects lokal via Hash auf ---
     const allArtworks = await Promise.all(bindings.map(async (binding, index) => {
       const id = binding.artwork.value.split('/').pop() || `wd-${index}`;
       
-      const redirectUrl = binding.image.value.replace('http://', 'https://') + '?width=1024';
-      let finalImageUrl = redirectUrl;
-
-      try {
-        const headRes = await fetch(redirectUrl, { method: 'HEAD', redirect: 'follow' });
-        finalImageUrl = headRes.url;
-      } catch (e) {
-        console.warn("Konnte Redirect nicht auflösen für:", redirectUrl);
-      }
+      // Nutzt unsere neue, ressourcenschonende MD5-Hilfsfunktion
+      const finalImageUrl = getDirectWikimediaUrl(binding.image.value);
 
       const title = binding.title.value;
       const year = binding.year?.value || 'Unbekannt';
@@ -131,7 +149,7 @@ export async function GET(request: Request) {
     }));
 
     // ==========================================
-    // NEU: Duplikate filtern und auf exakt 6 reduzieren
+    // Duplikate filtern und auf exakt 6 reduzieren
     // ==========================================
     // 1. Wirf alle Bilder mit der gleichen Wikidata-ID raus
     const uniqueArtworks = Array.from(new Map(allArtworks.map(art => [art.id, art])).values());
